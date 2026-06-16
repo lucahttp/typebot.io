@@ -32,9 +32,7 @@ export const EditorPage = () => {
         <VideoOnboardingFloatingWindow type="editor" />
         {isSuspicious && <SuspectedTypebotBanner typebotId={typebot.id} />}
         <TypebotHeader />
-        <div
-          className="flex flex-1 relative overflow-clip h-full bg-gray-3 dark:bg-gray-2 [background-image:radial-gradient(var(--gray-7)_1px,transparent_0)] dark:[background-image:radial-gradient(var(--gray-5)_1px,transparent_0)] [background-size:40px_40px] [background-position:-19px_-19px]"
-        >
+        <div className="flex flex-1 relative overflow-clip h-full bg-gray-3 dark:bg-gray-2 [background-image:radial-gradient(var(--gray-7)_1px,transparent_0)] dark:[background-image:radial-gradient(var(--gray-5)_1px,transparent_0)] [background-size:40px_40px] [background-position:-19px_-19px]">
           {typebot ? (
             <GraphDndProvider>
               <GraphProvider

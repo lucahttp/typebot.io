@@ -1,11 +1,11 @@
 import type { PaymentInputBlock } from "@typebot.io/blocks-inputs/payment/schema";
 import type { RuntimeOptions } from "@typebot.io/chat-api/schemas";
-import { getRuntimeVariable } from "@typebot.io/env/getRuntimeVariable";
 import { createSignal, onCleanup, onMount, Show } from "solid-js";
 import { loadMercadoPago } from "../../../../../lib/mercadopago";
 import type { BotContext } from "../../../../../types";
+import { guessApiHost } from "../../../../../utils/guessApiHost";
 
-// Unique IDs per instance to avoid conflicts when re-mounted in SPA
+// Each mount gets a unique instance ID to avoid stale brick re-init collisions
 let instanceCounter = 0;
 
 type Props = {
@@ -19,15 +19,18 @@ export function MercadoPagoPaymentForm(props: Props) {
   const [message, setMessage] = createSignal<string>();
   const [isLoading, setIsLoading] = createSignal(true);
 
-  // Each mount gets its own unique container IDs — prevents stale brick from previous render
   const instanceId = ++instanceCounter;
   const PAYMENT_CONTAINER_ID = `mp-payment-container-${instanceId}`;
   const SLOT_NAME = `mercadopago-form-${instanceId}`;
 
   let paymentElementSlot: HTMLSlotElement | undefined;
-  // Reference to the actual DOM container (outside shadow DOM)
   let paymentContainer: HTMLDivElement | undefined;
   let brickController: { unmount: () => void } | undefined;
+
+  // Payment endpoints only exist on the viewer (port 3001), not the builder (port 3000).
+  // In preview mode, context.apiHost = window.location.origin = builder origin.
+  // guessApiHost({ignoreChatApiUrl:true}) reads NEXT_PUBLIC_VIEWER_URL directly.
+  const getViewerHost = () => guessApiHost({ ignoreChatApiUrl: true });
 
   const mountBrick = async () => {
     const publicKey = props.options?.publicKey;
@@ -54,20 +57,33 @@ export function MercadoPagoPaymentForm(props: Props) {
       const mp = await loadMercadoPago(publicKey);
       const bricksBuilder = mp.bricks();
 
-      // Safe paymentMethods config — use "all" strings, never arrays or snake_case
-      // maxInstallments must NOT be inside paymentMethods per the actual SDK schema
+      // The MP v2 SDK requires preferenceId in initialization when mercadoPago:"all"
+      // is enabled (it needs a preference to open the MP wallet flow).
+      // If we have a preferenceId from the backend, use full wallet support.
+      // If not, exclude the mercadoPago wallet method and only show card/ticket.
+      const preferenceId: string | undefined = (
+        props.options as { preferenceId?: string }
+      )?.preferenceId;
+
+      const initialization: Record<string, unknown> = { amount };
+      if (preferenceId) {
+        initialization.preferenceId = preferenceId;
+      }
+
+      const paymentMethods: Record<string, unknown> = {
+        ticket: "all",
+        creditCard: "all",
+        debitCard: "all",
+      };
+      // Only enable MP wallet if we have a preferenceId — required by the SDK
+      if (preferenceId) {
+        paymentMethods.mercadoPago = "all";
+      }
+
       const settings = {
-        initialization: {
-          amount,
-          // preferenceId is optional — only needed for Checkout Pro flow
-        },
+        initialization,
         customization: {
-          paymentMethods: {
-            ticket: "all",
-            creditCard: "all",
-            debitCard: "all",
-            mercadoPago: "all",
-          },
+          paymentMethods,
           visual: {
             style: { theme: "default" as const },
             texts: {
@@ -84,18 +100,17 @@ export function MercadoPagoPaymentForm(props: Props) {
             try {
               setMessage(undefined);
 
-              const { amount: rawAmount, currency, credentialsId } =
-                props.options ?? {};
+              const {
+                amount: rawAmount,
+                currency,
+                credentialsId,
+              } = props.options ?? {};
               if (!rawAmount || !currency || !credentialsId) {
                 throw new Error("Faltan datos de configuración del pago");
               }
 
-              const apiHost =
-                props.context.apiHost ??
-                getRuntimeVariable("NEXT_PUBLIC_VIEWER_URL");
-
               const response = await fetch(
-                `${apiHost}/api/v1/payments/mercadopago`,
+                `${getViewerHost()}/api/v1/payments/mercadopago`,
                 {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
@@ -116,11 +131,17 @@ export function MercadoPagoPaymentForm(props: Props) {
 
               const result = await response.json();
 
-              if (result.status === "approved" || result.status === "pending") {
+              if (
+                result.status === "approved" ||
+                result.status === "authorized"
+              ) {
+                await props.onSuccess();
+              } else if (result.status === "pending") {
+                // pending is OK for ticket/bank transfers — also continue
                 await props.onSuccess();
               } else {
                 setMessage(
-                  `Estado del pago: ${result.status ?? "desconocido"}`,
+                  `Pago rechazado (${result.status ?? "error"}). Intentá con otro medio de pago.`,
                 );
               }
             } catch (err) {
@@ -157,7 +178,7 @@ export function MercadoPagoPaymentForm(props: Props) {
   const initShadowMount = () => {
     if (!paymentElementSlot) return;
 
-    // The slot lives inside shadow DOM; we attach the real container to the host element
+    // Containers must live outside the shadow DOM so the MP SDK can find them
     const rootNode = paymentElementSlot.getRootNode() as ShadowRoot;
     const host = rootNode.host;
 
@@ -182,16 +203,13 @@ export function MercadoPagoPaymentForm(props: Props) {
   onCleanup(() => {
     brickController?.unmount();
     brickController = undefined;
-    // Remove the injected placeholder from the host element
-    if (paymentContainer) {
-      paymentContainer.closest(`[slot="${SLOT_NAME}"]`)?.remove();
-    }
+    paymentContainer?.closest(`[slot="${SLOT_NAME}"]`)?.remove();
   });
 
   return (
     <div class="flex flex-col p-4 typebot-input w-full items-center">
       <Show when={isLoading()}>
-        <div class="flex justify-center items-center py-4 animate-pulse text-gray-500">
+        <div class="flex justify-center items-center py-4 text-sm text-gray-500 animate-pulse">
           Cargando formulario de pago...
         </div>
       </Show>

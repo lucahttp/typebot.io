@@ -3,9 +3,20 @@ import { publicProcedure } from "@typebot.io/config/orpc/viewer/middlewares";
 import { decrypt } from "@typebot.io/credentials/decrypt";
 import { getCredentials } from "@typebot.io/credentials/getCredentials";
 import type { MercadoPagoCredentials } from "@typebot.io/credentials/schemas";
+import prisma from "@typebot.io/prisma";
 import { MercadoPagoConfig, Payment } from "mercadopago";
 import { v4 as uuidv4 } from "uuid";
 import { z } from "zod";
+
+const resolveWorkspaceIdFromCredentials = async (
+  credentialsId: string,
+): Promise<string | undefined> => {
+  const cred = await prisma.credentials.findUnique({
+    where: { id: credentialsId },
+    select: { workspaceId: true },
+  });
+  return cred?.workspaceId;
+};
 
 const createMercadoPagoPaymentSchema = z.object({
   sessionId: z.string().optional(),
@@ -13,7 +24,7 @@ const createMercadoPagoPaymentSchema = z.object({
   payer: z.record(z.string(), z.unknown()).optional(),
   formData: z.record(z.string(), z.unknown()),
   credentialsId: z.string(),
-  workspaceId: z.string(),
+  workspaceId: z.string().optional(),
   isPreview: z.boolean().optional(),
 });
 
@@ -27,7 +38,12 @@ export const mercadoPagoPayment = publicProcedure
   .input(createMercadoPagoPaymentSchema)
   .output(z.any())
   .handler(async ({ input }) => {
-    const { credentialsId, workspaceId } = input;
+    const { credentialsId, isPreview } = input;
+
+    // Resolve workspaceId from credentials if not provided (needed in preview/embed contexts)
+    const workspaceId =
+      input.workspaceId ??
+      (await resolveWorkspaceIdFromCredentials(credentialsId));
 
     const credentials = await getCredentials(credentialsId, workspaceId);
     if (!credentials) {
@@ -41,7 +57,6 @@ export const mercadoPagoPayment = publicProcedure
       credentials.iv,
     )) as MercadoPagoCredentials["data"];
 
-    const isPreview = input.isPreview ?? false;
     const accessToken = isPreview
       ? decryptedData.test?.accessToken
       : decryptedData.live.accessToken;
